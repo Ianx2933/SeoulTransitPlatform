@@ -195,6 +195,7 @@ class FlakyEngine:
 
             def execute(self, stmt, params=None):
                 engine.sql.append(str(stmt).split()[0])
+                return []
 
         return Ctx()
 
@@ -207,7 +208,7 @@ def test_save_retries_a_dropped_connection(monkeypatch):
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
     engine = FlakyEngine(failures=1)
     m.save_routes(engine, "1", [m.RouteResult("1", "not_found")])
-    assert engine.disposed == 1 and engine.sql == ["DELETE", "INSERT"]
+    assert engine.disposed == 1 and engine.sql == ["SELECT", "DELETE", "INSERT"]
 
 
 class CommuterApi(LetteredApi):
