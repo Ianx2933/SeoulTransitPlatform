@@ -40,7 +40,7 @@ export const aboutMessages = {
       sections: {
         collect: {
           title: "1. 받는 개인정보",
-          body: "회원가입, 로그인, 입력 양식이 없고 이름이나 연락처를 받지 않습니다. 방문 분석이나 광고용 쿠키도 쓰지 않습니다."
+          body: "회원가입, 로그인, 입력 양식이 없고 이름이나 연락처를 받지 않습니다. 방문 분석용 쿠키는 쓰지 않습니다. 광고에 쓰이는 쿠키는 4번 항목을 보세요."
         },
         logs: {
           title: "2. 자동으로 남는 정보",
@@ -52,7 +52,7 @@ export const aboutMessages = {
         },
         thirdParty: {
           title: "4. 제3자 제공과 외부 서비스",
-          body: "개인정보를 제3자에게 제공하지 않습니다. 지도 배경은 OpenStreetMap 타일 서버에서 받아 오므로, 지도를 열면 브라우저가 그 서버에 직접 접속하고 IP 주소 등은 OpenStreetMap 재단의 정책에 따라 처리됩니다. 호스팅은 Google LLC가 맡습니다."
+          body: "운영자는 개인정보를 제3자에게 제공하지 않습니다. 지도 배경은 OpenStreetMap 타일 서버에서 받아 오므로, 지도를 열면 브라우저가 그 서버에 직접 접속하고 IP 주소 등은 OpenStreetMap 재단의 정책에 따라 처리됩니다. 호스팅은 Google LLC가 맡습니다. 이 사이트에는 Google AdSense 광고가 실립니다. Google을 비롯한 제3자 광고 업체는 쿠키를 사용해 이용자가 이 사이트와 다른 사이트를 방문한 기록을 바탕으로 광고를 보여 줄 수 있습니다. Google의 광고 쿠키 사용으로 Google과 그 협력사는 이 기록에 맞춘 광고를 게재할 수 있습니다. 맞춤 광고는 Google 광고 설정(https://adssettings.google.com)에서 끌 수 있고, 다른 광고 업체의 맞춤 광고용 쿠키는 https://www.aboutads.info 에서 거부할 수 있습니다. 유럽경제지역·영국·스위스에서 방문하면 Google의 동의 창에서 선택할 수 있습니다."
         },
         rights: {
           title: "5. 이용자의 권리",
@@ -64,7 +64,7 @@ export const aboutMessages = {
         },
         changes: {
           title: "7. 바뀔 때",
-          body: "광고(예: Google AdSense)를 붙이는 등 처리 내용이 바뀌면, 시행 전에 이 페이지를 고치고 시행일을 바꿉니다."
+          body: "처리 내용이 바뀌면 시행 전에 이 페이지를 고치고 시행일을 바꿉니다."
         }
       }
     }
@@ -104,7 +104,7 @@ export const aboutMessages = {
       sections: {
         collect: {
           title: "1. Personal information collected",
-          body: "There are no accounts, sign-ins or forms, and no names or contact details are collected. No analytics or advertising cookies are used."
+          body: "There are no accounts, sign-ins or forms, and no names or contact details are collected. No analytics cookies are used. For the cookies used by advertising, see section 4."
         },
         logs: {
           title: "2. Information recorded automatically",
@@ -116,7 +116,7 @@ export const aboutMessages = {
         },
         thirdParty: {
           title: "4. Third parties and outside services",
-          body: "Personal information is not given to third parties. The base map is loaded from OpenStreetMap's tile servers, so opening a map connects your browser to them directly and your IP address is handled under the OpenStreetMap Foundation's policy. Hosting is provided by Google LLC."
+          body: "The operator does not give personal information to third parties. The base map is loaded from OpenStreetMap's tile servers, so opening a map connects your browser to them directly and your IP address is handled under the OpenStreetMap Foundation's policy. Hosting is provided by Google LLC. This site shows ads from Google AdSense. Third-party vendors, including Google, use cookies to serve ads based on your prior visits to this site and other sites. Google's use of advertising cookies enables it and its partners to serve ads based on those visits. You can opt out of personalised advertising in Google Ads Settings (https://adssettings.google.com), and out of other vendors' cookies for personalised advertising at https://www.aboutads.info. Visitors from the EEA, the UK and Switzerland can make their choice in Google's consent message."
         },
         rights: {
           title: "5. Your rights",
@@ -128,7 +128,7 @@ export const aboutMessages = {
         },
         changes: {
           title: "7. Changes",
-          body: "If the handling changes, for example by adding advertising such as Google AdSense, this page and its effective date are updated before the change takes effect."
+          body: "If the handling changes, this page and its effective date are updated before the change takes effect."
         }
       }
     }

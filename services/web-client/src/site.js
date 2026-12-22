@@ -5,4 +5,4 @@
 export const OPERATOR = "Ian Lee";
 export const ISSUES_URL = "https://github.com/Ianx2933/SeoulTransitPlatform/issues";
 export const CONTACT_EMAIL = "";
-export const PRIVACY_EFFECTIVE = "2026-12-01";
+export const PRIVACY_EFFECTIVE = "2026-12-22";
