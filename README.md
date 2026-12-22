@@ -546,6 +546,16 @@ from 20 GB to 16 GB on the first such run, and the disk now has a 45 GB
 auto-increase cap so that any further growth fails a run and raises an alert
 instead of going unnoticed.
 
+**Deploys from GitHub Actions without a key file.** A push to `main` that changes the
+API runs its tests, builds the image, pushes it to Artifact Registry and deploys a new
+`transit-api` revision; one that changes the web client tests, builds and deploys
+Firebase Hosting (`.github/workflows/deploy-api.yml`, `deploy-web.yml`). GitHub's
+OIDC token is exchanged for a short-lived token of a `github-deployer` service
+account through Workload Identity Federation, so no service account key exists to
+leak. The pool accepts tokens only from this repository's `main` branch, and the
+account can deploy Cloud Run revisions, push images and deploy Hosting, nothing
+else (`ops/github/setup_deploy_identity.sh`).
+
 **Browser-facing API without a hosted basemap key.** The map originally used
 CartoDB Positron, whose CDN began returning watermark tiles for
 unauthenticated requests. The client moved to OpenStreetMap rather than
@@ -687,6 +697,7 @@ later, with the same caveat as the slope values themselves.
 | Local infra | Docker Compose |
 | Deployment | Cloud Run (services and jobs), Cloud SQL (PostgreSQL 18 + PostGIS), Cloud Scheduler, Cloud Monitoring, Artifact Registry, Secret Manager, Firebase Hosting |
 | Testing | pytest, JUnit 5, Testcontainers/PostGIS, Vitest, GitHub Actions |
+| Delivery | GitHub Actions deploys (Workload Identity Federation, no key files) |
 
 ## Performance: district-demand
 
@@ -1114,7 +1125,8 @@ scripts/db/             Data loading helper scripts
 services/api-server/    Spring Boot API
 services/prediction-service/  Flask prediction service
 services/web-client/    React/Vite/Leaflet frontend
-.github/workflows/      CI for Python, backend/PostGIS, and frontend tests
+.github/workflows/      CI for Python, backend/PostGIS, and frontend tests; API and web deploys
+ops/github/             One-time setup of the keyless deploy identity (Workload Identity Federation)
 firebase.json           Hosting config and the /api/** rewrite to Cloud Run
 ```
 
