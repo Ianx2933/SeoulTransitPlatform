@@ -17,7 +17,10 @@ result, and serves spatial demand queries from it.
 What a user can do on the site:
 
 - **Route analysis**: riders on board along a bus route, where a stop's riders
-  go, and the demand inside and across a chosen segment.
+  go, the demand inside and across a chosen segment, and several stops taken
+  together (Shift picks a section, Ctrl one stop at a time).
+- **Route history**: a route that has changed or been withdrawn is drawn on the
+  route it ran in the chosen period, and two periods of one route can be compared.
 - **Riders on the road**: every route's riders placed on the road they ride,
   added up where routes share it, for a district, chosen routes, one stop or one
   segment (select link).
@@ -49,8 +52,8 @@ riders travel. The terrain finding does not use OD.
 
 **[cityridermap.com](https://cityridermap.com)** (also
 [seoul-transit-prod.web.app](https://seoul-transit-prod.web.app)): the map client on
-Firebase Hosting, calling the deployed API. It is in a closed beta with external
-users; the public launch is planned for 2026-12-01.
+Firebase Hosting, calling the deployed API. Public since 2026-12-01, after a closed
+beta with external users.
 
 One API instance is kept running, so there is no cold start. The database is a
 `db-f1-micro` with 0.6 GB of memory, so the first request after a quiet period can
@@ -76,7 +79,8 @@ still wait while it reads from disk (the heaviest district view took 28 s on
 | **Analytical warehouse** | BigQuery models built with dbt from a 1:1 staging copy: 34 months of hourly boarding (31.7M rows), 102 corrected OD days, district OD for every day; 28 models and over 50 tests, including per-month reconciliation to the source. Serving stays in PostGIS; only the months-and-hours views read BigQuery ([details](#analytical-warehouse-bigquery-and-dbt)) |
 | **Open data** | The tables behind the site, published weekly as gzip CSV in a public bucket and as a BigQuery dataset, with a manifest of rows, columns and attribution written last; a release is rewritten only when its rows change ([details](#open-data)) |
 | **Serving on a small database** | A load test found the limit in database memory, not in the API: raising the connection pool or the instance count did not help, a larger tier did. The service stays on `db-f1-micro` with precomputed lookups, in-memory caches and a CDN-cached route list ([details](#serving-under-load)) |
-| **Cloud pipeline** | Weekly Cloud Scheduler → Workflows → 10 Cloud Run Jobs: loads any newly published month, rebuilds the hourly models into shadow tables, validates them, swaps them in in one transaction and publishes to BigQuery. A full rebuild went from 9 h 30 min to 1 h 31 min with an identical output hash; failed runs send an alert ([details](#weekly-cloud-pipeline)) |
+| **Cloud pipeline** | Weekly Cloud Scheduler → Workflows → 10 Cloud Run Jobs: loads any newly published month, rebuilds the hourly models into shadow tables, validates them, swaps them in in one transaction and publishes to BigQuery. A full rebuild went from 9 h 30 min to 1 h 31 min with an identical output hash; failed runs send an alert, and a write that loses its database connection is run again on a fresh one ([details](#weekly-cloud-pipeline)) |
+| **Route history** | Seoul's route master snapshots (a 2024 file and the monthly releases since) record when each route's stop list changed. A period on a route that has since changed or been withdrawn is drawn on the route it ran then, and any two periods of one route can be compared side by side ([details](#bus-riders-on-the-road)) |
 | **Orchestration** | Airflow DAG runs a preflight check, export, load and `dbt build` in order; each step is safe to retry, and the export is deleted only after the tests pass ([details](#orchestration)) |
 | **Backups** | Weekly Cloud SQL export to Cloud Storage, outside the instance, with 60-day retention. The first export was restored end to end in 22 minutes and matched the warehouse copy row for row ([details](#backups)) |
 | **Reproducibility** | Schema scripts + Docker Compose; automated tests use synthetic fixtures; model binaries excluded by design |
@@ -286,7 +290,8 @@ The serving copy (`od_typical_route_stop_serving`) is exported from BigQuery to
 Cloud Storage with a manifest written last. The Cloud Run Job
 `transit-od-typical-load` checks the manifest, copies the rows into
 `od_typical_route_stop__next`, checks rows and passengers in the database and
-swaps the table in. The weekday holds 728,176 rows and 5,415,129 passengers a day.
+swaps the table in. On the window ending 2026-09-20 the weekday held 728,176 rows
+and 5,415,129 passengers a day.
 The hourly allocation then runs on it (`--source typical`) and the full
 validation passed: 726,099 OD keys, 5,409,012.5 passengers conserved, 17.42M
 hourly rows. `analysis_table_final`, with the inflated days, was renamed
@@ -358,6 +363,7 @@ not agree on four, and each difference had its own cause:
 | A stop served twice (6411 passes 17104 on a loop) | 390 riders a day short on 92 segments of 6411, 50 on 48 of 302 | Legs carry TOPIS's stop sequence, and a stop that occurs twice on a path is matched by it |
 | TOPIS's virtual depot stop (ARS `00000`, sequence 0) | 448 riders a day of 143 had no place on the path | They ride from the first stored stop |
 | An ARS number now used by another stop (05170 is 복정파출소 on 302 and 452, but 어린이대공원역 in the stop table) | Riders put in the wrong district | `stop_location_fix` overrides both stop tables for 111 ARS |
+| One ARS number used by a Seoul stop and a Gyeonggi stop at once (50 numbers, in Anyang, Seongnam/Pangyo and Namyangju) | A Gyeonggi stop's riders counted in a Seoul district (중랑구 for a Namyangju stop) | Within one route an ARS number is never shared, so `stop_ars_route_away` places each route's stop by its own route master position; district, road, map demand and catchment queries read it first |
 
 After the fixes:
 
@@ -373,6 +379,19 @@ After the fixes:
 | 1711 | 63 | 99.9% | 0.5 | 6.1 |
 
 Riders not placed boarded or alighted at a stop the route no longer serves.
+
+**Routes that changed.** The stored paths are today's. The Seoul route master
+(`bus_route_stop_snapshot`, keeping only the snapshots where a route's stop list
+changed) shows when a route ran differently. When a period's OD stops overlap the
+stored path too little, the route is drawn again from that period's stops, on
+stored road segments where any route has one; a withdrawn route's period moves to
+the months that have its OD; and two periods of the same route can be compared.
+A stop a route serves twice under one ARS number (a terminus at both ends, a stop
+both directions use) keeps TOPIS's sequence wherever the ride runs forward as
+recorded, because riders do stay on through a loop (6411 at 17104 above); only a
+ride whose alighting sequence is not after its boarding one is moved to the
+shortest forward pair. One stop listed at back-to-back sequences is merged, and a
+"ride" from it to itself is not counted as a rider the road view missed.
 `ops/stop_coords/check_stop_coords.sql` compares every stop's position in the
 stop tables with its position on the stored paths; 101 ARS on the paths were in
 neither table, and 12 stops with the same name more than 1 km apart are listed
@@ -417,13 +436,17 @@ The download page (`#/download`) offers five tables as gzip CSV, UTF-8 with a he
 row, from the public bucket `gs://seoul-transit-open-data`. The same tables are in the
 BigQuery dataset `transit_open`.
 
-| File | Contents | Rows (release 20260920) |
+| File | Contents | Rows (release 20261018) |
 |---|---|---|
-| `route_stop_od_typical` | Representative-day route stop OD, three day types | 2,171,908 |
-| `district_od_typical` | Representative-day 행정동 OD by rail and bus | 244,382 |
-| `stop_hourly_profile` | Share of a day's boardings in each hour, by route, stop and day type | 2,933,496 |
-| `stops` | Stop key, name and WGS84 position | 12,850 |
-| `typical_accuracy` | Leave-one-day-out WAPE of the representative day | 256 |
+| `route_stop_od_typical` | Representative-day route stop OD, three day types | 2,172,446 |
+| `district_od_typical` | Representative-day 행정동 OD by rail and bus | 244,513 |
+| `stop_hourly_profile` | Share of a day's boardings in each hour, by route, stop and day type | 2,934,072 |
+| `stops` | Stop key, name and WGS84 position | 12,853 |
+| `typical_accuracy` | Leave-one-day-out WAPE of the representative day | 268 |
+
+Release 20261018 covers 2025-11-11 to 2026-10-18 and was written on 2026-12-21, when
+the October 2026 OD month went through the weekly run; the first release, 20260920,
+stays in its folder.
 
 `od/open_data_export.py` in transit-bigquery runs at the end of the weekly warehouse
 step. It writes each table to `transit_open`, extracts it and joins the shards behind a
@@ -927,6 +950,15 @@ into a table already holding the previous rebuild, made the write-heavy steps fi
 times faster, and kept the steps after them from slowing down as the tables bloated (the
 middle column).
 
+**A dropped connection.** On 2026-12-08, the first run to rebuild for a new OD month,
+the Cloud SQL connection was reset 14.5M rows into the 17.4M-row write of the hourly
+OD copy, and the run stopped there. Validation had not run, so the API and BigQuery
+kept the previous tables; the run was repeated with `{"force": true}` and passed. The
+allocation now runs each write (one transaction) again on a fresh connection when the
+connection drops, up to three times, and the workflow runs each rebuild step once more
+a minute after a failure, since each one only rebuilds its own `__next` copy. Errors
+that are not about the connection still stop the run.
+
 Steps run one at a time; with two write-heavy jobs at once, both ran several times slower.
 Each solver batch commits on its own, and a dropped connection restarts the read at the
 first batch not yet written. Timings by step and the prerequisites are in
@@ -974,18 +1006,18 @@ and `06_fix_terrain_guard.sql`.
 | District-demand indexing and statistics refresh | Done |
 | Terrain snapshots and stop/dong screening API | Done |
 | Hourly pipeline rebuild, 2024-01 to 2026-10 | Done, validated; rebuilt in Cloud SQL |
-| GCP deployment: serving path | Live at cityridermap.com, closed beta; public launch planned for 2026-12-01 |
+| GCP deployment: serving path | Live at cityridermap.com, public since 2026-12-01 |
 | Load test and database sizing | Done 2026-11-22; stays on `db-f1-micro` ([Serving under load](#serving-under-load)) |
-| Open data downloads | Live from 2026-11-23; first release 20260920 |
-| Weekly cloud pipeline (collect, rebuild, validate, publish) | Running weekly since 2026-11-10; forced full runs passed on 2026-11-07 and 2026-11-08 (1 h 31 min); failure alerts tested |
+| Open data downloads | Live from 2026-11-23; first release 20260920, current 20261018 (2025-11-11 to 2026-10-18) |
+| Weekly cloud pipeline (collect, rebuild, validate, publish) | Running weekly since 2026-11-10; forced full runs passed on 2026-11-07 and 2026-11-08 (1 h 31 min). The first new-month run (2026-12-08) failed on a dropped connection, alerted, and passed when forced on 2026-12-21; writes and rebuild steps are now retried |
 | BigQuery warehouse | 34 months loaded and modelled in dbt; refreshed by the weekly pipeline |
-| TOPIS OD archives | 2024-01 to 2026-09 and 2023-10 stored with manifests; checked by the weekly workflow, which corrects and loads a new month |
+| TOPIS OD archives | 2024-01 to 2026-10 and 2023-10 stored with manifests; 2026-10 collected, corrected and loaded by the weekly workflow on its own |
 | OD correction port | Matches the Java SQL row for row on 2026-09-15, -19 and -20; runs as a cloud job, 102 days corrected with passengers conserved; loaded into BigQuery (`fct_od_stop`) |
 | Day-type representative OD | Weekday, Saturday and Sunday/holiday built in BigQuery from 12 months, scored by leaving each day out and loaded into Cloud SQL; every day type can be split into hours on request |
 | Months and hours | Checked on 2026-11-20; API deployed 2026-11-21, page 2026-11-24 |
 | District OD by mode | TOPIS district OD averaged per day type in BigQuery, exported and loaded by the weekly workflow (`transit-od-dong-load`); served for a 행정동, 구, Seoul or a chosen group |
 | Bus route paths and riders on the road | 672 stored paths for 666 TOPIS routes, refreshed weekly; road view checked against the route chart on 8 routes |
-| Route analysis view | Live in the map client; months and hours from 2026-11-24 |
+| Route analysis view | Live in the map client; months and hours from 2026-11-24; route history and comparison, several stops picked together, from 2026-11-27 |
 | Policy insights | Recomputed on the representative weekday (`pipelines/analysis/policy_insights_typical.py`); route 143 needs a peak-hour check |
 | Weekly database backup | Cloud SQL export every Sunday from 2026-11-15; the first export was restored and matched on 2026-11-10 |
 | Airflow orchestration | Local development only; the warehouse DAG is triggered by hand (the correction DAG called the removed Java endpoints and went with them) |
@@ -1028,7 +1060,10 @@ cd services/api-server && ./mvnw test       # Backend, incl. Testcontainers Post
 cd services/web-client && npm ci && npm test  # Frontend
 ```
 
-CI runs all three layers on every push to `main` and on pull requests. See
+CI runs all three layers on every push to `main` and on pull requests. The Python
+job failed from mid-November to 2026-11-30: the test requirements lacked the
+PostgreSQL driver that the script start-up tests need, and one test still expected
+the writes of the route path loader from before it kept history. See
 [`docs/engineering/testing_strategy.md`](docs/engineering/testing_strategy.md).
 
 ## Documentation
@@ -1086,7 +1121,9 @@ firebase.json           Hosting config and the /api/** rewrite to Cloud Run
 ## Data sources, license and security
 
 - Transit data: Seoul Open API (hourly ridership and bus master data); TOPIS
-  monthly public transit statistics (대중교통 O/D 현황) for OD.
+  monthly public transit statistics (대중교통 O/D 현황) for OD; the Seoul bus route
+  master by route and stop (a 2024 file and the monthly OA-1095 releases) for route
+  history.
 - Terrain: Copernicus WorldDEM™-30 © DLR e.V. 2010–2014 and © Airbus Defence and
   Space GmbH 2014–2018, under COPERNICUS by the European Union and ESA.
 - Administrative boundaries: `admin_dong_boundary`, base date 20250630.
@@ -1188,8 +1225,15 @@ Problems that are known and not fixed yet.
 
 ## Next work
 
-1. Extend OD analysis to trip chains: transfers and whole journeys instead of
-   single boarding-to-alighting legs.
+1. Trip chains, bus to bus first: whole journeys instead of single legs. Card-level
+   records cannot leave the closed analysis rooms, so chains are to be synthesised
+   from published statistics: candidate transfers where a leg's alighting stop is
+   within walking distance of another route's boarding stop, fitted so that legs,
+   per-stop transfer counts (the ministry's average transfers by stop, used as an
+   upper bound because they include rail and Gyeonggi buses) and district-to-district
+   trips (Seoul and KT's capital-region mobility data) all hold. Shown as an
+   estimate, tested by holding out stops; bus to rail waits for station-level OD
+   that covers Korail lines.
 2. Re-publish terrain from a bare-earth DTM (Korea's national 5 m 수치표고모델)
    and compare the two snapshots, which is what the versioning was built for.
 3. Extend the warehouse with a district dimension, and keep the official route
