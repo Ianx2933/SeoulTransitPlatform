@@ -26,8 +26,13 @@ import java.util.TreeMap;
  *
  * A stop served twice carries one ARS number at both sequences, and the source
  * does not always put a ride at the right one (100's 한성여객종점 at both ends,
- * a stop 541 serves in both directions): {@link #placeOnRoute} moves such a
- * leg to the shortest forward pair of its stops' sequences.
+ * a stop 541 serves in both directions): {@link #placeOnRoute} moves a leg
+ * whose alighting sequence is not after its boarding one to the shortest
+ * forward pair of its stops' sequences. A leg that already runs forward keeps
+ * the source's sequences: riders do stay on through a loop (6411 at 17104,
+ * checked against the route chart on 2026-11-18). The city's list also
+ * repeats some stops at back-to-back sequences (one stop as 29 and 30);
+ * {@link #mergeRepeatedStops} makes those one stop first.
  *
  * Rows whose alighting sequence is still not after the boarding sequence cannot be
  * placed on the route. They count in the route total and are reported as
@@ -64,7 +69,7 @@ public final class RouteOdAnalyzer {
         this.label = label;
         this.route = route;
         this.nDays = nDays;
-        for (Leg leg : placeOnRoute(legs)) {
+        for (Leg leg : placeOnRoute(mergeRepeatedStops(legs))) {
             total += leg.passengers();
             stops.putIfAbsent(leg.boardSeq(), new Stop(leg.boardSeq(), leg.boardArs(), leg.boardName()));
             stops.putIfAbsent(leg.alightSeq(), new Stop(leg.alightSeq(), leg.alightArs(), leg.alightName()));
@@ -273,12 +278,55 @@ public final class RouteOdAnalyzer {
     }
 
     /**
-     * Legs whose boarding or alighting ARS the route serves at more than one
-     * sequence, moved to the pair of those sequences that is the shortest
-     * forward ride (nobody rides past their own stop and round again). A leg
-     * keeps its sequences when they already are that pair, when its stops are
-     * served once, or when no pair runs forward. Sequences of an ARS are the
-     * ones the legs themselves use, boarding or alighting.
+     * One ARS at back-to-back sequences (29 and 30, or 29 to 31) is one stop
+     * listed twice by the city: its legs are moved to the first of those
+     * sequences. A ride that then boards and alights at the same sequence did
+     * not travel and ends up unordered. Sequences further apart (a terminus at
+     * both ends, a stop both directions use) are left to {@link #placeOnRoute}.
+     */
+    public static List<Leg> mergeRepeatedStops(List<Leg> legs) {
+        Map<String, java.util.TreeSet<Integer>> seqsOf = new HashMap<>();
+        for (Leg leg : legs) {
+            if (leg.boardArs() != null) {
+                seqsOf.computeIfAbsent(leg.boardArs(), k -> new java.util.TreeSet<>()).add(leg.boardSeq());
+            }
+            if (leg.alightArs() != null) {
+                seqsOf.computeIfAbsent(leg.alightArs(), k -> new java.util.TreeSet<>()).add(leg.alightSeq());
+            }
+        }
+        Map<String, Map<Integer, Integer>> firstOf = new HashMap<>();
+        for (Map.Entry<String, java.util.TreeSet<Integer>> e : seqsOf.entrySet()) {
+            Integer run = null;
+            Integer previous = null;
+            for (int seq : e.getValue()) {
+                run = previous != null && seq == previous + 1 ? run : Integer.valueOf(seq);
+                if (run != seq) {
+                    firstOf.computeIfAbsent(e.getKey(), k -> new HashMap<>()).put(seq, run);
+                }
+                previous = seq;
+            }
+        }
+        if (firstOf.isEmpty()) {
+            return legs;
+        }
+        List<Leg> out = new ArrayList<>(legs.size());
+        for (Leg leg : legs) {
+            int board = firstOf.getOrDefault(leg.boardArs(), Map.of()).getOrDefault(leg.boardSeq(), leg.boardSeq());
+            int alight = firstOf.getOrDefault(leg.alightArs(), Map.of()).getOrDefault(leg.alightSeq(), leg.alightSeq());
+            out.add(board == leg.boardSeq() && alight == leg.alightSeq() ? leg
+                    : new Leg(board, leg.boardArs(), leg.boardName(), alight, leg.alightArs(), leg.alightName(),
+                            leg.passengers()));
+        }
+        return out;
+    }
+
+    /**
+     * Legs that cannot run as recorded (alighting sequence not after boarding)
+     * on a stop the route serves at more than one sequence, moved to the pair of
+     * those sequences that is the shortest forward ride. Legs that already run
+     * forward keep their sequences, even where a shorter pair exists, because
+     * the source's sequence is right there (riders staying on through 6411's
+     * loop). Sequences of an ARS are the ones the legs themselves use.
      */
     public static List<Leg> placeOnRoute(List<Leg> legs) {
         Map<String, java.util.TreeSet<Integer>> seqsOf = new HashMap<>();
@@ -298,9 +346,13 @@ public final class RouteOdAnalyzer {
                 out.add(leg);
                 continue;
             }
+            if (leg.alightSeq() > leg.boardSeq()) {
+                out.add(leg);
+                continue;
+            }
             int bestBoard = leg.boardSeq();
             int bestAlight = leg.alightSeq();
-            int bestGap = bestAlight > bestBoard ? bestAlight - bestBoard : Integer.MAX_VALUE;
+            int bestGap = Integer.MAX_VALUE;
             for (int b : boards) {
                 for (int a : alights) {
                     if (a > b && a - b < bestGap) {

@@ -23,7 +23,9 @@ import java.util.function.BiPredicate;
  * placed from the first stored station (143: 448 riders a day were unplaced).
  * Every segment from the boarding stop to the one before the alighting stop
  * carries the leg's passengers. Legs that no variant can hold (no stored
- * path, or a stop missing from it) are counted as unplaced by route.
+ * path, or a stop missing from it) are counted as unplaced by route, except a
+ * leg that boards and alights at the same stop where the route serves it once,
+ * which is no ride and is left out.
  *
  * With mustCross set, only legs whose span crosses a matching stop pair are
  * kept (select link analysis: the riders who pass one road segment); the rest
@@ -164,6 +166,12 @@ public final class RouteLoadCalculator {
                 }
             }
             if (best == null) {
+                // Boarded and alighted at one stop the route serves once: no ride
+                // (the city lists some stops at back-to-back sequences, 29 and 30).
+                // Not a rider the road view missed, so not counted as unplaced.
+                if (b != null && b.equals(a)) {
+                    continue;
+                }
                 if (mustCross == null) {
                     unplaced += leg.passengers();
                     unplacedByRoute.merge(leg.route(), leg.passengers(), Double::sum);

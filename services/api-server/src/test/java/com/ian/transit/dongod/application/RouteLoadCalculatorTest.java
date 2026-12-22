@@ -115,4 +115,18 @@ class RouteLoadCalculatorTest {
                         org.assertj.core.groups.Tuple.tuple("440", "00009", "00003"));
         assertThat(r.loads()).containsEntry(new SegmentRef("302", 3), 5.0).doesNotContainKey(new SegmentRef("302", 4));
     }
+
+    @Test
+    void aRideFromAStopToItselfIsNotUnplaced() {
+        // one stop listed at two back-to-back sequences: a "ride" between them goes nowhere
+        var stations = line("R", "R", "01001", "01002", "01003");
+        var r = RouteLoadCalculator.compute(List.of(new Leg("R", "01002", "01002", 4, 2, 3),
+                new Leg("R", "01001", "01003", 6)), stations);
+        assertThat(r.placed()).isEqualTo(6.0);
+        assertThat(r.unplaced()).isZero();
+        // a terminus served at both ends is a real ride and is placed
+        var loop = line("T", "T", "09001", "09002", "09001");
+        assertThat(RouteLoadCalculator.compute(List.of(new Leg("T", "09001", "09001", 3)), loop).placed())
+                .isEqualTo(3.0);
+    }
 }
