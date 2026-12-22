@@ -1,0 +1,64 @@
+name: Deploy API
+
+# On every push to main that changes the API: test, build the image, push it,
+# and deploy a new transit-api revision. Authenticates with Workload Identity
+# Federation (ops/github/setup_deploy_identity.sh); there is no key file.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/api-server/**"
+      - ".github/workflows/deploy-api.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-api
+  cancel-in-progress: false
+
+env:
+  PROJECT: seoul-transit-prod
+  REGION: asia-northeast3
+  IMAGE: asia-northeast3-docker.pkg.dev/seoul-transit-prod/app/transit-api
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Test
+        working-directory: services/api-server
+        run: |
+          chmod +x mvnw
+          ./mvnw -B test
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/183095150881/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-deployer@seoul-transit-prod.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build -t "${IMAGE}:${TAG}" services/api-server
+          docker push "${IMAGE}:${TAG}"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Deploy to Cloud Run
+        run: |
+          gcloud run deploy transit-api --image "${IMAGE}:${TAG}" \
+            --region "${REGION}" --project "${PROJECT}" --quiet

@@ -1,0 +1,48 @@
+name: Deploy web
+
+# On every push to main that changes the web client or the hosting config:
+# test, build and deploy Firebase Hosting. Workload Identity Federation, no key file.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/web-client/**"
+      - "firebase.json"
+      - ".github/workflows/deploy-web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: services/web-client/package-lock.json
+
+      - name: Test and build
+        working-directory: services/web-client
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/183095150881/locations/global/workloadIdentityPools/github/providers/github
+          service_account: github-deployer@seoul-transit-prod.iam.gserviceaccount.com
+
+      - name: Deploy to Firebase Hosting
+        run: npx --yes firebase-tools deploy --only hosting --project seoul-transit-prod --non-interactive
