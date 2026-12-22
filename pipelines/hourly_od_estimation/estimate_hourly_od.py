@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 import numpy as np
 import pandas as pd
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from .common import (
     DEFAULT_HOLIDAY_CSV,
@@ -53,6 +55,50 @@ TYPICAL_DAY_TYPES = ("saturday", "sunday_holiday", "weekday")   # label order
 TYPICAL_RATIO_DAY_TYPE = {"weekday": "weekday", "saturday": "sat", "sunday_holiday": "sun_holiday"}
 WEEKDAY_RATIO_DAY_TYPES = ("mon", "tue", "wed", "thu", "fri")
 TYPICAL_SOURCE_TABLE = "od_typical_route_stop"
+
+
+# A write that loses its connection (the Cloud SQL connector reporting
+# "connection reset by peer", 2026-12-08 at 14.5M of 17.4M rows) rolls its
+# transaction back, so the whole write is simply run again on a fresh
+# connection. Errors that are not about the connection are raised at once.
+RETRY_ATTEMPTS = 3
+RETRY_WAIT_SECONDS = 60
+
+
+def is_connection_lost(error: BaseException) -> bool:
+    """True for errors that mean the connection dropped, not that the SQL was wrong."""
+    if isinstance(error, DBAPIError):
+        if error.connection_invalidated:
+            return True
+        error = error.orig if error.orig is not None else error
+    try:
+        import psycopg2
+    except ImportError:  # pragma: no cover - psycopg2 is installed wherever this writes
+        return False
+    # OperationalError covers a reset or closed server connection; InterfaceError
+    # a cursor used after its connection closed. Both reach copy_frame unwrapped.
+    return isinstance(error, (psycopg2.OperationalError, psycopg2.InterfaceError))
+
+
+def run_with_retries(engine, work, attempts: int = RETRY_ATTEMPTS,
+                     wait: float = RETRY_WAIT_SECONDS, log=print, sleep=time.sleep):
+    """
+    Run work() (one whole transaction) again on a fresh connection when the
+    connection drops, up to attempts times in all. work must leave nothing
+    behind when it fails, which a single engine.begin() block guarantees.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            return work()
+        except Exception as error:  # noqa: BLE001 - filtered right below
+            if attempt == attempts or not is_connection_lost(error):
+                raise
+            log(f"Connection lost on attempt {attempt}/{attempts} ({type(error).__name__}: "
+                f"{str(error).splitlines()[0] if str(error) else ''}). "
+                f"Running the write again on a fresh connection in {wait:g}s.")
+            engine.dispose()
+            sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def typical_labels(day_types: list[str]) -> tuple[str, str]:
@@ -485,33 +531,47 @@ def main():
     if typical:
         keep_where = f"LEFT(기준일자, {len(TYPICAL_PREFIX)}) = '{TYPICAL_PREFIX}' AND " + keep_where
 
+    params = {"start_date": args.start_date, "end_date": args.end_date}
+
     if target == "next":
-        with engine.begin() as conn:
-            nxt = prepare_next_table(
-                conn, OD_TABLE, keep_where=keep_where,
-                params={"start_date": args.start_date, "end_date": args.end_date})
-            kept = conn.execute(text(f"SELECT COUNT(*) FROM {nxt}")).scalar()
-            print(f"{nxt}: kept {kept:,} rows outside {args.start_date}-{args.end_date}")
-            total = estimate(engine, daily_od, ratio_map, zero_keys, holidays, args.batch_size,
-                             writer=lambda records: copy_frame(
-                                 conn, pd.DataFrame(records, columns=OD_COLUMNS), nxt, OD_COLUMNS))
-        with engine.begin() as conn:
-            conn.execute(text(f"ANALYZE {nxt}"))
+        def write_next():
+            # One transaction: the copy is rebuilt from scratch on every attempt.
+            with engine.begin() as conn:
+                nxt = prepare_next_table(conn, OD_TABLE, keep_where=keep_where, params=params)
+                kept = conn.execute(text(f"SELECT COUNT(*) FROM {nxt}")).scalar()
+                print(f"{nxt}: kept {kept:,} rows outside {args.start_date}-{args.end_date}")
+                written = estimate(engine, daily_od, ratio_map, zero_keys, holidays, args.batch_size,
+                                   writer=lambda records: copy_frame(
+                                       conn, pd.DataFrame(records, columns=OD_COLUMNS), nxt, OD_COLUMNS))
+            return nxt, written
+
+        nxt, total = run_with_retries(engine, write_next)
+
+        def analyze():
+            with engine.begin() as conn:
+                conn.execute(text(f"ANALYZE {nxt}"))
+
+        run_with_retries(engine, analyze)
         print(f"Done. Inserted {nxt} rows: {total:,}")
         return
 
     if not args.replace:
-        total = estimate(engine, daily_od, ratio_map, zero_keys, holidays, args.batch_size)
+        # Upserts commit batch by batch, so a retry repeats batches already written;
+        # ON CONFLICT makes that harmless.
+        total = run_with_retries(
+            engine, lambda: estimate(engine, daily_od, ratio_map, zero_keys, holidays, args.batch_size))
         print(f"Done. Inserted/updated estimated_hourly_od rows: {total:,}")
         return
 
-    with engine.begin() as conn:
-        deleted = conn.execute(
-            text(f"DELETE FROM estimated_hourly_od WHERE NOT ({keep_where})"),
-            {"start_date": args.start_date, "end_date": args.end_date},
-        ).rowcount
-        print(f"Deleted existing rows in range: {deleted:,}")
-        total = estimate(engine, daily_od, ratio_map, zero_keys, holidays, args.batch_size, conn=conn)
+    def replace_live():
+        with engine.begin() as conn:
+            deleted = conn.execute(
+                text(f"DELETE FROM estimated_hourly_od WHERE NOT ({keep_where})"), params,
+            ).rowcount
+            print(f"Deleted existing rows in range: {deleted:,}")
+            return estimate(engine, daily_od, ratio_map, zero_keys, holidays, args.batch_size, conn=conn)
+
+    total = run_with_retries(engine, replace_live)
     print(f"Done. Inserted estimated_hourly_od rows: {total:,}")
 
 

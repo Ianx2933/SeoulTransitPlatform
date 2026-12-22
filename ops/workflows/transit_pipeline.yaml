@@ -27,6 +27,12 @@
 # the previous tables until validation has passed and publish swaps all five in
 # one transaction. A failed check leaves the API and BigQuery as they were.
 #
+# The rebuild steps (ratio through validate) are run again once when they
+# fail, a minute later: they only write the __next copies, which each run
+# rebuilds from scratch, and a lost database connection is the usual cause
+# (2026-12-08, estimate_od at 14.5M of 17.4M rows). Publish, the OD loads and
+# the warehouse are not retried here.
+#
 # The database is scaled back down even when a step fails. The heavy writing
 # steps run one at a time: running two at once made both several times slower
 # on a two-vCPU instance (2026-11-06).
@@ -170,22 +176,22 @@ main:
                 call: run_job
                 args: {project: '${project}', region: '${region}', job: "transit-month-day-count", env: [], timeout: 1800}
             - ratio:
-                call: run_job
+                call: run_job_retry
                 args: {project: '${project}', region: '${region}', job: "transit-dow-ratio", env: '${rebuild_env}', timeout: 21600}
             - stop_pattern:
-                call: run_job
+                call: run_job_retry
                 args: {project: '${project}', region: '${region}', job: "transit-stop-pattern", env: '${rebuild_env}', timeout: 21600}
             - estimate_od:
-                call: run_job
+                call: run_job_retry
                 args: {project: '${project}', region: '${region}', job: "transit-estimate-od", env: '${rebuild_env}', timeout: 10800}
             - stop_demand:
-                call: run_job
+                call: run_job_retry
                 args: {project: '${project}', region: '${region}', job: "transit-stop-demand", env: '${rebuild_env}', timeout: 7200}
             - integrated:
-                call: run_job
+                call: run_job_retry
                 args: {project: '${project}', region: '${region}', job: "transit-integrated-light", env: '${rebuild_env}', timeout: 7200}
             - validate:
-                call: run_job
+                call: run_job_retry
                 args: {project: '${project}', region: '${region}', job: "transit-validate", env: '${rebuild_env}', timeout: 10800}
             - publish:
                 call: run_job
@@ -240,6 +246,45 @@ run_job:
           text: ${"done " + job}
     - result:
         return: ${execution}
+
+
+# run_job, run once more a minute later if it fails. For steps that are safe to
+# repeat (they rebuild their __next copy from scratch).
+run_job_retry:
+  params: [project, region, job, env, timeout]
+  steps:
+    - attempt:
+        try:
+          call: run_job
+          args:
+            project: ${project}
+            region: ${region}
+            job: ${job}
+            env: ${env}
+            timeout: ${timeout}
+          result: execution
+        retry:
+          predicate: ${log_and_retry}
+          max_retries: 1
+          backoff:
+            initial_delay: 60
+            max_delay: 60
+            multiplier: 1
+    - done:
+        return: ${execution}
+
+
+# Retry predicate: log the failure and always retry (max_retries bounds it).
+log_and_retry:
+  params: [e]
+  steps:
+    - log_failure:
+        call: sys.log
+        args:
+          severity: WARNING
+          text: '${"step failed, running it once more: " + json.encode_to_string(e)}'
+    - retry:
+        return: true
 
 
 # Change the Cloud SQL tier and wait until the instance accepts connections.
