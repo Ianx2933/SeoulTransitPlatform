@@ -82,6 +82,7 @@ still wait while it reads from disk (the heaviest district view took 28 s on
 | **Cloud pipeline** | Weekly Cloud Scheduler → Workflows → 10 Cloud Run Jobs: loads any newly published month, rebuilds the hourly models into shadow tables, validates them, swaps them in in one transaction and publishes to BigQuery. A full rebuild went from 9 h 30 min to 1 h 31 min with an identical output hash; failed runs send an alert, and a write that loses its database connection is run again on a fresh one ([details](#weekly-cloud-pipeline)) |
 | **Route history** | Seoul's route master snapshots (a 2024 file and the monthly releases since) record when each route's stop list changed. A period on a route that has since changed or been withdrawn is drawn on the route it ran then, and any two periods of one route can be compared side by side ([details](#bus-riders-on-the-road)) |
 | **Orchestration** | Airflow DAG runs a preflight check, export, load and `dbt build` in order; each step is safe to retry, and the export is deleted only after the tests pass ([details](#orchestration)) |
+| **Infrastructure as code** | The live GCP resources, created by hand first, were brought under Terraform by import rather than recreated: 42 resources, and the plan after import showed no changes. The database and buckets cannot be destroyed from Terraform, and values that deploys and the pipeline change are left to them ([details](#infrastructure-as-code)) |
 | **Backups** | Weekly Cloud SQL export to Cloud Storage, outside the instance, with 60-day retention. The first export was restored end to end in 22 minutes and matched the warehouse copy row for row ([details](#backups)) |
 | **Reproducibility** | Schema scripts + Docker Compose; automated tests use synthetic fixtures; model binaries excluded by design |
 
@@ -580,6 +581,32 @@ and the workflow rebuilds only when that list is not empty.
 Deployment environment variables and cache profiles are described in
 [`docs/deployment/configuration.md`](docs/deployment/configuration.md).
 
+### Infrastructure as code
+
+The platform was built by hand with `gcloud` first, so `infra/` was written by
+importing what already ran, not by creating it again. `imports.tf` names each
+existing resource, `terraform plan -generate-config-out` read their settings back,
+and the generated file was split by kind and checked until the plan imported 42
+resources and changed none. State is kept in a versioned Cloud Storage bucket.
+
+| Managed by Terraform | Left out, and why |
+|---|---|
+| Cloud Run services (2) and jobs (15) | Workflows: the provider cannot import them; they are deployed from `ops/workflows/*.yaml` |
+| Cloud SQL `transit-db` | IAM bindings: the next step, as additive `_iam_member` resources only |
+| Buckets (4), Artifact Registry and its cleanup rule | Secret values: only the secrets themselves are declared |
+| Service accounts (7), secrets (4), alert policies (4) | Firebase Hosting (`firebase.json`) and BigQuery, which is in another project |
+| Cloud Scheduler jobs, the GitHub deploy identity pool and provider | The state bucket and Google-created accounts and buckets |
+
+Three rules keep it from fighting the rest of the system:
+
+- **Nothing that holds data can be destroyed.** Cloud SQL and the buckets have
+  `prevent_destroy`, so a plan that would replace one fails instead.
+- **Values changed elsewhere are ignored.** The weekly workflow raises the database
+  tier for a rebuild and lowers it again, the disk grows by itself, Google applies
+  maintenance versions, and GitHub Actions deploys new images. Without
+  `ignore_changes` on those, the next plan would try to put them back.
+- **A plan with a destroy or a replace is not applied.**
+
 ## Terrain and demand analysis
 
 Bus stop demand is served alongside terrain attributes derived from a Copernicus
@@ -698,6 +725,7 @@ later, with the same caveat as the slope values themselves.
 | Deployment | Cloud Run (services and jobs), Cloud SQL (PostgreSQL 18 + PostGIS), Cloud Scheduler, Cloud Monitoring, Artifact Registry, Secret Manager, Firebase Hosting |
 | Testing | pytest, JUnit 5, Testcontainers/PostGIS, Vitest, GitHub Actions |
 | Delivery | GitHub Actions deploys (Workload Identity Federation, no key files) |
+| Infrastructure as code | Terraform, imported from the live project; state in Cloud Storage |
 
 ## Performance: district-demand
 
@@ -1030,6 +1058,7 @@ and `06_fix_terrain_guard.sql`.
 | Bus route paths and riders on the road | 672 stored paths for 666 TOPIS routes, refreshed weekly; road view checked against the route chart on 8 routes |
 | Route analysis view | Live in the map client; months and hours from 2026-11-24; route history and comparison, several stops picked together, from 2026-11-27 |
 | Policy insights | Recomputed on the representative weekday (`pipelines/analysis/policy_insights_typical.py`); route 143 needs a peak-hour check |
+| Terraform | 42 live resources imported on 2026-12-23 with no changes; IAM bindings next |
 | Weekly database backup | Cloud SQL export every Sunday from 2026-11-15; the first export was restored and matched on 2026-11-10 |
 | Airflow orchestration | Local development only; the warehouse DAG is triggered by hand (the correction DAG called the removed Java endpoints and went with them) |
 
@@ -1126,6 +1155,7 @@ services/api-server/    Spring Boot API
 services/prediction-service/  Flask prediction service
 services/web-client/    React/Vite/Leaflet frontend
 .github/workflows/      CI for Python, backend/PostGIS, and frontend tests; API and web deploys
+infra/                  Terraform for the live GCP resources (imported, not recreated)
 ops/github/             One-time setup of the keyless deploy identity (Workload Identity Federation)
 firebase.json           Hosting config and the /api/** rewrite to Cloud Run
 ```
