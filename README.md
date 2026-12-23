@@ -82,7 +82,7 @@ still wait while it reads from disk (the heaviest district view took 28 s on
 | **Cloud pipeline** | Weekly Cloud Scheduler → Workflows → 10 Cloud Run Jobs: loads any newly published month, rebuilds the hourly models into shadow tables, validates them, swaps them in in one transaction and publishes to BigQuery. A full rebuild went from 9 h 30 min to 1 h 31 min with an identical output hash; failed runs send an alert, and a write that loses its database connection is run again on a fresh one ([details](#weekly-cloud-pipeline)) |
 | **Route history** | Seoul's route master snapshots (a 2024 file and the monthly releases since) record when each route's stop list changed. A period on a route that has since changed or been withdrawn is drawn on the route it ran then, and any two periods of one route can be compared side by side ([details](#bus-riders-on-the-road)) |
 | **Orchestration** | Airflow DAG runs a preflight check, export, load and `dbt build` in order; each step is safe to retry, and the export is deleted only after the tests pass ([details](#orchestration)) |
-| **Infrastructure as code** | The live GCP resources, created by hand first, were brought under Terraform by import rather than recreated: 42 resources, and the plan after import showed no changes. The database and buckets cannot be destroyed from Terraform, and values that deploys and the pipeline change are left to them ([details](#infrastructure-as-code)) |
+| **Infrastructure as code** | The live GCP resources, created by hand first, were brought under Terraform by import rather than recreated: 42 resources and 37 IAM grants, and the plan after import showed no changes. The database and buckets cannot be destroyed from Terraform, and values that deploys and the pipeline change are left to them ([details](#infrastructure-as-code)) |
 | **Backups** | Weekly Cloud SQL export to Cloud Storage, outside the instance, with 60-day retention. The first export was restored end to end in 22 minutes and matched the warehouse copy row for row ([details](#backups)) |
 | **Reproducibility** | Schema scripts + Docker Compose; automated tests use synthetic fixtures; model binaries excluded by design |
 
@@ -587,15 +587,17 @@ The platform was built by hand with `gcloud` first, so `infra/` was written by
 importing what already ran, not by creating it again. `imports.tf` names each
 existing resource, `terraform plan -generate-config-out` read their settings back,
 and the generated file was split by kind and checked until the plan imported 42
-resources and changed none. State is kept in a versioned Cloud Storage bucket.
+resources and changed none. The 37 IAM grants to the platform's own accounts followed
+the same way, each as one additive `_iam_member`, so a grant made outside Terraform
+is never overwritten. State is kept in a versioned Cloud Storage bucket.
 
 | Managed by Terraform | Left out, and why |
 |---|---|
 | Cloud Run services (2) and jobs (15) | Workflows: the provider cannot import them; they are deployed from `ops/workflows/*.yaml` |
-| Cloud SQL `transit-db` | IAM bindings: the next step, as additive `_iam_member` resources only |
+| Cloud SQL `transit-db` | Google's service agents and the project owner's role |
 | Buckets (4), Artifact Registry and its cleanup rule | Secret values: only the secrets themselves are declared |
 | Service accounts (7), secrets (4), alert policies (4) | Firebase Hosting (`firebase.json`) and BigQuery, which is in another project |
-| Cloud Scheduler jobs, the GitHub deploy identity pool and provider | The state bucket and Google-created accounts and buckets |
+| Cloud Scheduler jobs, the GitHub deploy identity pool and provider, IAM grants to the platform's accounts (37) | The state bucket and Google-created accounts and buckets |
 
 Three rules keep it from fighting the rest of the system:
 
@@ -1058,7 +1060,7 @@ and `06_fix_terrain_guard.sql`.
 | Bus route paths and riders on the road | 672 stored paths for 666 TOPIS routes, refreshed weekly; road view checked against the route chart on 8 routes |
 | Route analysis view | Live in the map client; months and hours from 2026-11-24; route history and comparison, several stops picked together, from 2026-11-27 |
 | Policy insights | Recomputed on the representative weekday (`pipelines/analysis/policy_insights_typical.py`); route 143 needs a peak-hour check |
-| Terraform | 42 live resources imported on 2026-12-23 with no changes; IAM bindings next |
+| Terraform | 42 live resources and 37 IAM grants imported on 2026-12-23 with no changes; checked in CI (`fmt`, `validate`) |
 | Weekly database backup | Cloud SQL export every Sunday from 2026-11-15; the first export was restored and matched on 2026-11-10 |
 | Airflow orchestration | Local development only; the warehouse DAG is triggered by hand (the correction DAG called the removed Java endpoints and went with them) |
 
